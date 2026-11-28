@@ -21,7 +21,7 @@ from pathlib import Path
 from pyspark.sql import functions as F
 
 from common.checks import has_columns, not_empty, one_row_per, run_checks
-from common.report import report_failure
+from common.report import add_to_summary, markdown_table, report_failure
 from common.spark import save_table, start_spark
 
 TABLE = "gold.state_month_risk"
@@ -70,6 +70,13 @@ def save_state_month_risk(spark, table, years=None):
     save_table(spark, table, TABLE, years)
 
 
+def write_report(table, rows=10):
+    # The first rows of the table on the GitHub run page (see common/report.py).
+    first_rows = [tuple(r) for r in table.limit(rows).collect()]
+    add_to_summary(f"### Gold state month risk (first {rows} rows)\n\n"
+                   + markdown_table(table.columns, first_rows))
+
+
 def main():
     parser = argparse.ArgumentParser(description="Build gold.state_month_risk from Silver.")
     parser.add_argument("--env", default="dev", choices=["dev", "prod"])
@@ -84,7 +91,9 @@ def main():
         table = build_state_month_risk(spark, args.years)
         save_state_month_risk(spark, table, args.years)
         print(f"GOLD: saved {TABLE}")
-        spark.table(TABLE).orderBy("source_year", "month", F.desc("fire_count")).show(20)
+        result = spark.table(TABLE).orderBy("source_year", "month", F.desc("fire_count"))
+        result.show(20)
+        write_report(result)                   # the first 10 rows on the GitHub run page
         return 0
     except Exception as error:
         print("GOLD STATE MONTH FAILED:", error)
