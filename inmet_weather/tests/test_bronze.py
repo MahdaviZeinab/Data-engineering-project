@@ -109,6 +109,31 @@ def test_files_table_counts_hours(spark, source):
     assert files["A001"]["header_ok"] is True
     assert files["A003"]["header_ok"] is False
     assert files["A003"]["received_hours"] == 0 and files["A003"]["quarantined_lines"] == 24
+    # 8 station lines + header + 48 hours; the last newline is not a line
+    assert files["A001"]["raw_lines"] == 57 and files["A001"]["skipped_lines"] == 9
+
+
+def test_empty_lines_are_counted_as_skipped(spark, tmp_path):
+    raw = tmp_path / "raw"
+    write(raw / "2020" / "inmet", "INMET_SE_SP_A001_SÃO PAULO_01-01-2020_A_01-01-2020.CSV",
+          station("A001", "SÃO PAULO") + [EXPECTED_HEADER + ";"] + hours(1) + ["", ""])
+    run_bronze(spark, str(raw))
+    file = spark.table(FILES).first()
+    assert (file["raw_lines"], file["skipped_lines"], file["received_rows"]) == (35, 11, 24)
+
+
+def test_lost_line_stops_and_keeps_the_old_data(spark, source, monkeypatch):
+    run_bronze(spark, source, run_id="good")
+
+    # pretend a bug drops line 12 of every file
+    import bronze.bronze_ingest as bronze_ingest
+    real = bronze_ingest.only_data_lines
+    monkeypatch.setattr(bronze_ingest, "only_data_lines",
+                        lambda lines: real(lines).where("source_line_number != 12"))
+    with pytest.raises(ValueError, match="were counted; nothing was replaced"):
+        run_bronze(spark, source, run_id="bad")
+    ids = [r[0] for r in spark.table(HOURLY).select("_bronze_run_id").distinct().collect()]
+    assert ids == ["good"]
 
 
 def test_broken_line_goes_to_quarantine(spark, source):

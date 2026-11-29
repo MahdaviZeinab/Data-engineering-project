@@ -6,7 +6,8 @@ from pathlib import Path
 
 from pyspark.sql import functions as F
 
-from bronze.bronze_ingest import add_load_info, check_tables_match, find_years, read_files
+from bronze.bronze_ingest import (add_line_counts, add_load_info, check_lines_add_up,
+                                  check_tables_match, find_years, read_files)
 from common.report import add_to_summary, check_invalid_share, markdown_table, percent, report_failure
 from common.spark import move_all_from_staging, save_to_staging, start_spark
 
@@ -76,8 +77,9 @@ def make_quarantine(lines):
 
 def make_files_table(files, foci, quarantine):
     # one file per year. we can't know how many rows to expect,
-    # so only header, bad lines and duplicate ids are checked
-    table = files.select("source_year", "source_file", "header_ok")
+    # so only header, bad lines, duplicate ids and line counts are checked
+    table = add_line_counts(files, FIRST_DATA_LINE).select(
+        "source_year", "source_file", "header_ok", "raw_lines", "skipped_lines")
     table = table.join(count_foci(foci), "source_file", "left")
     table = table.join(count_bad_lines(quarantine), "source_file", "left")
     table = table.fillna(0, ["received_rows", "received_foci", "quarantined_lines"])
@@ -142,18 +144,12 @@ def run_fire_bronze(spark, source, years=None, run_id=None):
 
 
 def check_new_tables(spark, years):
-    # each year needs a file, and every line must be in foci or quarantine
+    # each year needs a file, and every line of a file must be counted
     files = spark.table("bronze.fire_files_new")
     for year in years:
         if files.where(F.col("source_year") == year).count() == 0:
             raise ValueError(f"no fire file found for {year}; nothing was replaced")
-
-    lines_in_files = files.agg(F.sum("received_rows") + F.sum("quarantined_lines")).first()[0]
-    lines_saved = (spark.table("bronze.fire_foci_new").count()
-                   + spark.table("bronze.fire_quarantine_new").count())
-    if lines_in_files != lines_saved:
-        raise ValueError(f"expected {lines_in_files} lines but saved {lines_saved}; "
-                         "nothing was replaced")
+    check_lines_add_up(files)
 
 
 def save_run_report(spark, run_id, load_time, years):

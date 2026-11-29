@@ -149,8 +149,9 @@ def make_quarantine(lines):
 def make_files_table(files, hourly, quarantine):
     # one row per file with station info and row counts
     lines = F.split("text", "\r?\n")
-    table = files.select("source_year", "source_file", "station_code",
-                         "start_date", "end_date", "header_ok", "text")
+    table = add_line_counts(files).select(
+        "source_year", "source_file", "station_code", "start_date", "end_date",
+        "header_ok", "raw_lines", "skipped_lines", "text")
 
     # keep the part after ";"
     for line_number, name in STATION_INFO.items():
@@ -166,6 +167,18 @@ def make_files_table(files, hourly, quarantine):
     table = table.fillna(0, ["received_rows", "received_hours", "quarantined_lines"])
     table = table.withColumn("missing_hours", F.col("expected_hours") - F.col("received_hours"))
     return add_status(table)
+
+
+def add_line_counts(files, first_data_line=FIRST_DATA_LINE):
+    # raw_lines: lines in the file (a newline at the very end is not a new line)
+    # skipped_lines: station info and header, plus empty lines
+    # (also used by fire_ingest)
+    lines = F.split(F.regexp_replace("text", "\r?\n\\z", ""), "\r?\n")
+    top = F.least(F.size(lines), F.lit(first_data_line - 1))
+    empty = F.size(F.filter(lines, lambda line, i: (i >= first_data_line - 1) & (line == "")))
+    return (files
+            .withColumn("raw_lines", F.size(lines))
+            .withColumn("skipped_lines", top + empty))
 
 
 def add_status(table):
@@ -249,18 +262,23 @@ def run_bronze(spark, source, years=None, run_id=None):
 
 
 def check_new_tables(spark, years):
-    # each year needs files, and every line must be in hourly or quarantine
+    # each year needs files, and every line of a file must be counted
     files = spark.table("bronze.inmet_files_new")
     for year in years:
         if files.where(F.col("source_year") == year).count() == 0:
             raise ValueError(f"no files found for {year}; nothing was replaced")
+    check_lines_add_up(files)
 
-    lines_in_files = files.agg(F.sum("received_rows") + F.sum("quarantined_lines")).first()[0]
-    lines_saved = (spark.table("bronze.inmet_hourly_new").count()
-                   + spark.table("bronze.inmet_quarantine_new").count())
-    if lines_in_files != lines_saved:
-        raise ValueError(f"expected {lines_in_files} lines but saved {lines_saved}; "
-                         "nothing was replaced")
+
+def check_lines_add_up(files):
+    # raw lines = skipped lines + rows in hourly + rows in quarantine, for every file
+    # (also used by fire_ingest)
+    counted = F.col("skipped_lines") + F.col("received_rows") + F.col("quarantined_lines")
+    bad = files.where(F.col("raw_lines") != counted).select(
+        "source_file", "raw_lines", counted.alias("counted")).first()
+    if bad:
+        raise ValueError(f"{bad['source_file']} has {bad['raw_lines']} lines but "
+                         f"{bad['counted']} were counted; nothing was replaced")
 
 
 INMET_TABLES = ["inmet_hourly", "inmet_quarantine", "inmet_files"]
