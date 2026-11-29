@@ -107,6 +107,7 @@ def test_bronze_keeps_text_and_quarantines_bad_lines(spark, tmp_path):
     file = spark.table(FILES).first()
     assert (file["received_rows"], file["received_foci"], file["quarantined_lines"]) == (3, 2, 1)
     assert file["status"] == "COMPLETE_WITH_ISSUES"
+    assert (file["raw_lines"], file["skipped_lines"]) == (5, 1)       # header + 4 lines
     run = spark.table("bronze.fire_runs").first()
     assert (run["run_id"], run["files"], run["fire_rows"]) == ("first", 1, 3)
 
@@ -118,6 +119,20 @@ def test_bronze_wrong_header_goes_to_quarantine(spark, tmp_path):
     assert spark.table(FOCI).count() == 0
     assert spark.table(QUARANTINE).where("problem = 'unexpected header'").count() == 2
     assert spark.table(FILES).first()["status"] == "QUARANTINED"
+
+
+def test_bronze_lost_line_changes_nothing(spark, tmp_path, monkeypatch):
+    write(tmp_path, 2020, [line("a"), line("b")])
+    run_fire_bronze(spark, str(tmp_path), [2020])
+
+    # pretend a bug drops line 3
+    import bronze.fire_ingest as fire_ingest
+    real = fire_ingest.only_data_lines
+    monkeypatch.setattr(fire_ingest, "only_data_lines",
+                        lambda lines: real(lines).where("source_line_number != 3"))
+    with pytest.raises(ValueError, match="were counted; nothing was replaced"):
+        run_fire_bronze(spark, str(tmp_path), [2020])
+    assert spark.table(FOCI).count() == 2
 
 
 def test_bronze_missing_year_changes_nothing(spark, tmp_path):
