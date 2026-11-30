@@ -6,7 +6,7 @@ name: Dev Pipeline
 
 on:
   push:
-    branches-ignore: [main]
+    branches: [dev]
   workflow_dispatch:
 
 # Only one dev run at a time (dev has its own Spark table list, metastore_db).
